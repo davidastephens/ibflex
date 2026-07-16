@@ -241,6 +241,7 @@ class TransferType(str, enum.Enum):
     ATON = "ATON"
     FOP = "FOP"
     OTC = "OTC"
+    CADRS = "CADRS"
 
 
 @enum.unique
