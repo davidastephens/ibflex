@@ -9,15 +9,14 @@ so it can be conveniently processed and analyzed with Python scripts.
 *N.B. This module has nothing to do with programmatic trading.
 It's about reading brokerage reports.*
 
-``ibflex`` is compatible with Python version 3.7+.  The parser has no
+``ibflex`` is compatible with Python version 3.10+.  The parser has no
 dependencies beyond the Python standard library (although the optional client
 for fetching Flex Statements from Interactive Brokers' server does depend
 on `requests`_ ).
 
-**This module is alpha software!**  It works and it's useful, but the
-API, data structures, etc. are likely to see major changes.  Several XML
-schemata are missing, and a few of the more newly-introduced attributes
-for the existing schemata.  There are probably bugs.
+The parser is lenient by default: unknown XML attributes and element types
+are skipped with a warning rather than raising an error, so new fields added
+by Interactive Brokers won't break your code.
 
 `Pull requests`_ are welcome.  If you're submitting a pull request for an updated
 type, please do me a favor and include a test case based on your real-world data
@@ -117,19 +116,40 @@ them:
     In [5]: response[:215]
     Out[5]: b'<FlexQueryResponse queryName="Get Everything" type="AF">\n<FlexStatements count="1">\n<FlexStatement accountId="U111111" fromDate="2018-01-01" toDate="2018-01-31" period="LastMonth" whenGenerated="2018-02-01;211353">\n'
 
+You can override the report's date range per request with ``period`` (the
+``p`` parameter - a lookback in days, up to 365) or ``fd``/``td`` (explicit
+``yyyymmdd`` from/to dates, given together); the two forms are mutually
+exclusive. This is useful because the v3 Flex Web Service may not honor a
+query's saved "Last N Calendar Days" period:
 
-You can also just execute client.main() as a script:
+.. code:: python
 
-.. code:: bash
-
-    $ python client.py -t 111111111111111111111111 -q 111111 > 2018-01_ibkr.xml
+    In [6]: response = client.download(token, query_id, period=90)
 
 
-Finally, setup.py installs a script at ``~/.local/bin/flexget``... cron-tastic!
+``pip install ibflex[web]`` also installs a ``flexget`` console script:
 
 .. code:: bash
 
     $ flexget -t 111111111111111111111111 -q 111111 > 2018-01_ibkr.xml
+
+
+Releasing
+=========
+Releases are published to PyPI automatically via GitHub Actions using
+`trusted publishing`_ (OIDC).  No API tokens are needed.
+
+To cut a release:
+
+1. Bump the version in ``pyproject.toml`` and ``ibflex/__version__.py``.
+2. Commit, push to ``master``.
+3. Create a GitHub release with a tag matching the version (e.g. ``v1.1``).
+
+The ``Publish to PyPI`` workflow will build and upload the package.
+
+Any repository collaborator who can create a GitHub release **and** has access
+to the ``pypi`` deployment environment can publish.  Environment access is
+managed under Settings → Environments → pypi.
 
 
 Resources
@@ -141,8 +161,9 @@ Resources
 
 .. _Pull requests: https://github.com/csingley/ibflex/pull/new/master
 .. _requests: https://github.com/requests/requests
-.. _Interactive Brokers account management: https://gdcdyn.interactivebrokers.com/sso/Login
+.. _Interactive Brokers account management: https://www.interactivebrokers.com/sso/Login
 .. _Activity Flex Query Reference: https://www.interactivebrokers.com/en/software/reportguide/reportguide.htm#reportguide/activity_flex_query_reference.htm
 .. _FlexWeb Service Reference: https://www.interactivebrokers.com/en/software/am/am/reports/flex_web_service_version_3.htm
+.. _trusted publishing: https://docs.pypi.org/trusted-publishers/
 .. _capgains: https://github.com/csingley/capgains
 .. _ib-flex-analyzer: https://github.com/wesm/ib-flex-analyzer

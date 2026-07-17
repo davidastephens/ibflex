@@ -7,12 +7,13 @@ Flex report configuration needed by this module:
     Date format: choose yyyy-MM-dd
     Trades: uncheck "Symbol Summary", "Asset Class", "Orders"
 """
-import xml.etree.ElementTree as ET
 import datetime
 import decimal
-import itertools
 import functools
-from typing import Tuple, Union, Optional, Any, Callable, Iterable
+import itertools
+import warnings
+import xml.etree.ElementTree as ET
+from typing import Any, Callable, Iterable
 
 from ibflex import Types, enums, utils
 
@@ -21,10 +22,10 @@ class FlexParserError(Exception):
     """ Error experienced while parsing Flex XML data. """
 
 
-DataType = Union[
-    None, str, int, bool, decimal.Decimal, datetime.date, datetime.time,
-    datetime.datetime, enums.EnumType, Tuple[str, ...], Tuple[enums.Code, ...]
-]
+DataType = (
+    None | str | int | bool | decimal.Decimal | datetime.date | datetime.time
+    | datetime.datetime | enums.EnumType | tuple[str, ...] | tuple[enums.Code, ...]
+)
 """Possible type annotations for class attributes of a FlexElement that is
 a data element (not a container).
 """
@@ -57,7 +58,7 @@ def parse(source) -> Types.FlexQueryResponse:
 
 def parse_element(
     elem: ET.Element
-) -> Union[Types.FlexElement, Tuple[Types.FlexElement, ...]]:
+) -> Types.FlexElement | tuple[Types.FlexElement, ...] | None:
     """Distinguish XML data element from container element; dispatch accordingly.
 
     Flex format stores data as XML element attributes, while container elements
@@ -85,7 +86,7 @@ def parse_element(
     return parse_data_element(elem)
 
 
-def parse_element_container(elem: ET.Element) -> Tuple[Types.FlexElement, ...]:
+def parse_element_container(elem: ET.Element) -> tuple[Types.FlexElement, ...]:
     """Parse XML element container into FlexElement subclass instances.
     """
     tag = elem.tag
@@ -98,31 +99,44 @@ def parse_element_container(elem: ET.Element) -> Tuple[Types.FlexElement, ...]:
         fxlots = (parse_element_container(child) for child in elem)
         return tuple(itertools.chain.from_iterable(fxlots))
 
-    instances = tuple(parse_data_element(child) for child in elem)
+    instances = tuple(
+        inst for child in elem
+        if (inst := parse_data_element(child)) is not None
+    )
     return instances
 
 
 def parse_data_element(
     elem: ET.Element
-) -> Types.FlexElement:
+) -> Types.FlexElement | None:
     """Parse an XML data element into a Types.FlexElement subclass instance.
+
+    Returns None (with a warning) if the element type is unknown.
     """
     #  Look up XML element's matching FlexElement subclass in ibflex.Types.
-    Class = getattr(Types, elem.tag)
+    Class = getattr(Types, elem.tag, None)
+    if Class is None:
+        warnings.warn(f"Unknown element type '{elem.tag}'; skipping")
+        return None
 
-    #  Parse element attributes
-    try:
-        attrs = dict(
-            parse_element_attr(Class, k, v)
-            for k, v in elem.attrib.items()
-        )
-    except KeyError as exc:
-        msg = f"{Class.__name__} has no attribute " + str(exc)
-        raise FlexParserError(msg)
+    #  Parse element attributes, skipping unknown ones with a warning
+    attrs = {}
+    for k, v in elem.attrib.items():
+        try:
+            name, value = parse_element_attr(Class, k, v)
+            attrs[name] = value
+        except KeyError:
+            warnings.warn(
+                f"{Class.__name__} has no attribute '{k}'; skipping"
+            )
 
     #  FlexQueryResponse & FlexStatement are the only data elements
     #  that contain other data elements.
-    contained_elements = {child.tag: parse_element(child) for child in elem}
+    contained_elements = {
+        child.tag: parsed
+        for child in elem
+        if (parsed := parse_element(child)) is not None
+    }
     if contained_elements:
         assert elem.tag in ("FlexQueryResponse", "FlexStatement")
         attrs.update(contained_elements)
@@ -135,7 +149,7 @@ def parse_data_element(
 
 def parse_element_attr(
     Class: Types.FlexElement, name: str, value: str
-) -> Tuple[str, Any]:
+) -> tuple[str, Any]:
     """Convert an XML element attribute into its corresponding Python type,
     based on the FlexElement subclass attribute type hint.
 
@@ -170,27 +184,31 @@ def parse_element_attr(
 #  INPUT VALUE PREP FUNCTIONS FOR DATA CONVERTERS
 #  These are just implementation details for converters and don't need testing.
 ###############################################################################
-def prep_date(value: str) -> Tuple[int, int, int]:
+def prep_date(value: str) -> tuple[int, int, int] | None:
     """Returns a tuple of (year, month, day).
     """
+    if value == "MULTI":
+        return None
     date_format = DATE_FORMATS[len(value)][value.count('/')]
     return datetime.datetime.strptime(value, date_format).timetuple()[:3]
 
 
-def prep_time(value: str) -> Tuple[int, int, int]:
+def prep_time(value: str) -> tuple[int, int, int]:
     """Returns a tuple of (hour, minute, second).
     """
     time_format = TIME_FORMATS[len(value)]
     return datetime.datetime.strptime(value, time_format).timetuple()[3:6]
 
 
-def prep_datetime(value: str) -> Tuple[int, ...]:
+def prep_datetime(value: str) -> tuple[int, ...] | None:
     """Returns a tuple of (year, month, day, hour, minute, second).
     """
+    if value == "MULTI":
+        return None
     #  HACK - some old data has ", " separator instead of ",".
     value = value.replace(", ", ",")
 
-    def merge_date_time(datestr: str, timestr: str) -> Tuple[int, ...]:
+    def merge_date_time(datestr: str, timestr: str) -> tuple[int, ...]:
         """Convert presplit date/time strings into args ready for datetime().
         """
         prepped_date = prep_date(datestr)
@@ -226,7 +244,7 @@ def prep_datetime(value: str) -> Tuple[int, ...]:
 
         def testtimelength(
             value: str, time_length: int
-        ) -> Optional[Tuple[int, ...]]:
+        ) -> tuple[int, ...] | None:
             """Assuming time substring is of given length, try to process value
             into time tuple.
             """
@@ -328,8 +346,8 @@ def make_optional(func):
 
 convert_string = make_optional(make_converter(str, prep=utils.identity_func))
 convert_int = make_converter(int, prep=utils.identity_func)
-# IB sends "Y"/"N" for True/False
-convert_bool = make_converter(bool, prep=lambda x: {"Y": True, "N": False}[x])
+# IB sends "Y"/"N" or "Yes"/"No" for True/False
+convert_bool = make_converter(bool, prep=lambda x: {"Y": True, "N": False, "Yes": True, "No": False}[x])
 # IB sends numeric data with place delimiters (commas)
 convert_decimal = make_converter(
     decimal.Decimal,
@@ -360,28 +378,28 @@ def convert_enum(Type, value):
 
 ATTRIB_CONVERTERS = {
     "str": convert_string,
-    "Optional[str]": convert_string,
+    "str | None": convert_string,
     "int": convert_int,
-    "Optional[int]": make_optional(convert_int),
+    "int | None": make_optional(convert_int),
     "bool": convert_bool,
-    "Optional[bool]": make_optional(convert_bool),
+    "bool | None": make_optional(convert_bool),
     "decimal.Decimal": convert_decimal,
-    "Optional[decimal.Decimal]": make_optional(convert_decimal),
+    "decimal.Decimal | None": make_optional(convert_decimal),
     "datetime.date": convert_date,
-    "Optional[datetime.date]": make_optional(convert_date),
+    "datetime.date | None": make_optional(convert_date),
     "datetime.time": convert_time,
-    "Optional[datetime.time]": make_optional(convert_time),
+    "datetime.time | None": make_optional(convert_time),
     "datetime.datetime": convert_datetime,
-    "Optional[datetime.datetime]": make_optional(convert_datetime),
-    "Tuple[str, ...]": convert_sequence,
-    "Tuple[enums.Code, ...]": convert_code_sequence,
+    "datetime.datetime | None": make_optional(convert_datetime),
+    "tuple[str, ...]": convert_sequence,
+    "tuple[enums.Code, ...]": convert_code_sequence,
 }
 """Map of FlexElement attribute type hint to corresponding converter function.
 """
 
 ATTRIB_CONVERTERS.update(
     {
-        f"Optional[enums.{Enum.__name__}]": functools.partial(convert_enum, Type=Enum)
+        f"enums.{Enum.__name__} | None": functools.partial(convert_enum, Type=Enum)
         for Enum in enums.ENUMS
     }
 )
@@ -462,6 +480,7 @@ ISO4217 = (
 CURRENCY_CODES = ISO4217 + (
     "CNH",           # RMB traded in HK
     "BASE_SUMMARY",  # Fake currency code used in IB NAV/Performance reports
+    "RUS",           # Russian-related currency code used by IBKR
     "",              # Lot element allows blank currency ?!
 )
 
